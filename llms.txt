@@ -1,0 +1,118 @@
+# ghostwriter
+
+> ghostwriter is a single-binary Go CLI that drafts and revises song lyrics
+> against any OpenAI-compatible endpoint, usually OpenRouter. It keeps per-song
+> inference near zero cost by sending only the target section in full, one-line
+> summaries of the other sections, and the previous section's last line. Hard
+> token and cost caps are checked before every request, and free local lint runs
+> before any call.
+
+## Quick start
+
+```bash
+./install.sh                                  # builds to ~/.local/bin/ghostwriter
+ghostwriter init ~/songs/gravel-road --no-input --title "Gravel Road" \
+  --genre "indie folk" --direction "leaving town" \
+  --keywords "river, gravel" --structure verse-chorus-bridge
+ghostwriter draft --dry-run                   # prompt and worst-case cost, sends nothing
+ghostwriter draft                             # writes every empty section
+ghostwriter tweak chorus1 --lines 2-3 -i "make the hook land harder"
+ghostwriter export -o gravel-road.md
+```
+
+## Commands
+
+- `init [dir]` — create `song.json`, `sections/`, `summaries.json`,
+  `events.jsonl`; optional onboarding, skipped with `--no-input`.
+- `draft [section...]` — draft empty sections in structure order, redraft named
+  ones. Flags: `--all`, `--force`, `--fresh`, `--tier auto|draft|premium`,
+  `--temperature`, `--dry-run`, `--skip-lint`, `--reuse`, `-i`. `--fresh` hides
+  the previous version to avoid self-anchoring.
+- `tweak <section> --lines N-M -i "..."` — replace only selected lines; the
+  replacement must keep the same line count. `--reroll N` compares candidates.
+- `lint [section]` — offline checks; `--strict`, `--json`. Exit 1 on errors.
+- `export [-f md|txt|json] [-o path]` — write the song.
+- `view [--port N] [--no-browser]` — serve the lyrics as a bare HTML page on
+  127.0.0.1; re-reads files every 1.5s. No chrome, no metadata.
+- `status` — song state, routing, recorded spend, lint verdict.
+- `model [list|set <tier> <id> --input-price --output-price]` — tiers and prices.
+- `config [show|path|keys|set <key> <value>|init]` — the `~/.ghostwriterconf` file.
+- `version` — build version.
+
+## Configuration
+
+File: `~/.ghostwriterconf`, flat `key=value`, mode 0600. Overrides:
+`GHOSTWRITER_<UPPER_KEY>` environment variables, then flags. Resolution order:
+defaults, file, environment, flags.
+
+Key groups:
+
+- endpoint: `base_url`, `api_key`
+- tiers: `router_model`, `draft_model`, `premium_model` with
+  `<tier>_input_per_1m_usd` and `<tier>_output_per_1m_usd`; `draft_reasoning`
+- caps: `max_tokens_per_call`, `max_cost_per_call_usd`, `max_cost_total_usd`
+- transport: `request_timeout_seconds`, `temperature`, `provider_sort`,
+  `router_enabled`, `site_url`, `site_name`
+
+Default pipeline: router `openai/gpt-oss-20b`; workhorse
+`deepseek/deepseek-v4.1-flash-1214` with reasoning disabled and provider routing
+sorted by price; premium `anthropic/claude-haiku-5.5` for hooks, cadence, and
+final polish. Price defaults are estimates and must be verified.
+
+## Song format
+
+```
+song/
+  song.json        # title, genre, direction, keywords, banned_words, sections, revision
+  sections/*.txt   # one lyric line per line, plain text
+  summaries.json   # {sections: {id: {text, hash, lines, updated_at}}}
+  events.jsonl     # append-only: ts, cmd, section, action, model, tokens, cost_usd, status, detail, diff
+```
+
+## Invariants
+
+- An instruction overrides the song direction for that pass; `song.json` is the
+  durable brief.
+- If a provider refuses `reasoning.enabled=false`, the client retries without the
+  field and remembers the model for the rest of the process.
+- A request is refused before sending when its worst-case cost exceeds
+  `max_cost_per_call_usd` or when recorded spend plus the estimate exceeds
+  `max_cost_total_usd`.
+- Only `status: "ok"` ledger entries count toward total spend.
+- `api_key` is never printed; `config show` masks it.
+- Section files are written atomically; a rejected tweak leaves the file
+  unchanged.
+- Repeated choruses are copied from the first written chorus in batch drafts
+  (`--reuse=false` disables this); explicitly named sections are always drafted.
+- `draft --dry-run` and `lint` never contact the network.
+
+## Build and test
+
+```bash
+go build ./...
+go test ./...
+go vet ./...
+gofmt -l .
+```
+
+Module: `github.com/drhythm/ghostwriter`. Go 1.24+.
+
+## Source map
+
+- `main.go` — entry point and exit codes.
+- `internal/cli` — commands, budget guard, rendering.
+- `internal/config` — config parsing, env overrides, `SetKey`, atomic writes.
+- `internal/song` — directory, sections, summaries, ledger, line ranges, diffs.
+- `internal/compose` — prompt assembly, compression, JSON reply parsing, tier heuristic.
+- `internal/llm` — OpenAI-compatible client, usage, cost math, OpenRouter fields.
+- `internal/lint` — offline checks.
+- `internal/view` — minimal HTML lyric page and its refresh endpoint.
+- `internal/ui` — ANSI prompts with non-interactive defaults.
+
+## Docs
+
+- `README.md` — short project intro and quick start.
+- `docs/usage.md` — full usage, configuration, cost control, lint rules.
+- `CONTRIBUTING.md` — layout, tests, change rules.
+- `docs/architecture.md` — cost model, data flow, failure modes.
+- `CHANGELOG.md` — release notes.
